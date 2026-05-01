@@ -3,8 +3,47 @@ import { NextRequest, NextResponse } from 'next/server';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-const HF_API_URL = 'https://api-inference.huggingface.co/models/stabilityai/sdxl-turbo';
-const HF_FALLBACK_URL = 'https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5';
+// New HF Router API — correct 2025 endpoint format
+// Docs: https://huggingface.co/docs/api-inference/tasks/text-to-image
+const HF_ROUTER_BASE = 'https://router.huggingface.co/hf-inference/models';
+
+// Models to try in order (all free with HF token)
+const MODELS = [
+  'stabilityai/stable-diffusion-xl-base-1.0',  // SDXL - best quality
+  'black-forest-labs/FLUX.1-schnell',           // FLUX schnell - fast
+  'stabilityai/stable-diffusion-2-1',           // SD 2.1 - reliable fallback
+];
+
+async function tryModel(
+  modelId: string,
+  prompt: string,
+  hfToken: string | undefined
+): Promise<Response> {
+  const url = `${HF_ROUTER_BASE}/${modelId}`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Accept': 'image/png',
+  };
+
+  if (hfToken) {
+    headers['Authorization'] = `Bearer ${hfToken}`;
+  }
+
+  const body = JSON.stringify({
+    inputs: prompt,
+    parameters: {
+      negative_prompt:
+        'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate',
+      width: 768,
+      height: 1024,
+      guidance_scale: 7.5,
+      num_inference_steps: 25,
+    },
+  });
+
+  return fetch(url, { method: 'POST', headers, body });
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -16,94 +55,93 @@ export async function POST(req: NextRequest) {
 
     const hfToken = process.env.HF_TOKEN;
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-
-    if (hfToken) {
-      headers['Authorization'] = `Bearer ${hfToken}`;
+    if (!hfToken) {
+      return NextResponse.json(
+        {
+          error:
+            'HF_TOKEN belum diset. Tambahkan environment variable HF_TOKEN di Vercel Dashboard → Settings → Environment Variables. Token gratis di huggingface.co/settings/tokens',
+        },
+        { status: 401 }
+      );
     }
 
-    const body = JSON.stringify({
-      inputs: prompt,
-      parameters: {
-        num_inference_steps: hfToken ? 20 : 4,
-        guidance_scale: 7.5,
-        width: 768,
-        height: 1024,
-        negative_prompt:
-          'blurry, low quality, deformed, ugly, bad anatomy, watermark, text, cartoon, anime, painting, distorted, low resolution, bad proportions, extra limbs, duplicate, out of frame',
-      },
-      options: {
-        wait_for_model: true,
-        use_cache: false,
-      },
-    });
+    let lastError = '';
 
-    // Try primary model (SDXL-turbo)
-    let response = await fetch(HF_API_URL, {
-      method: 'POST',
-      headers,
-      body,
-    });
+    // Try each model in sequence until one works
+    for (const modelId of MODELS) {
+      console.log(`Trying model: ${modelId}`);
+      let response: Response;
 
-    // If SDXL-turbo fails or is loading, fallback to SD 1.5
-    if (!response.ok && response.status !== 503) {
-      console.log(`Primary model failed (${response.status}), trying fallback...`);
-      response = await fetch(HF_FALLBACK_URL, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          inputs: prompt,
-          parameters: {
-            num_inference_steps: 20,
-            guidance_scale: 7.5,
-            width: 512,
-            height: 768,
-            negative_prompt:
-              'blurry, low quality, deformed, ugly, bad anatomy, watermark, text, cartoon, anime',
+      try {
+        response = await tryModel(modelId, prompt, hfToken);
+      } catch (fetchErr) {
+        lastError = `Fetch failed for ${modelId}: ${fetchErr}`;
+        console.error(lastError);
+        continue;
+      }
+
+      // Model is warming up
+      if (response.status === 503) {
+        const errBody = await response.json().catch(() => ({}));
+        const estTime = (errBody as { estimated_time?: number }).estimated_time;
+        lastError = `Model ${modelId} sedang warming up (${Math.ceil(estTime ?? 20)}s)`;
+        console.log(lastError);
+        // Wait briefly then retry same model once
+        await new Promise((r) => setTimeout(r, 3000));
+        try {
+          response = await tryModel(modelId, prompt, hfToken);
+        } catch {
+          continue;
+        }
+        if (!response.ok) {
+          lastError = `Model ${modelId} still not ready after retry`;
+          continue;
+        }
+      }
+
+      if (response.status === 401 || response.status === 403) {
+        const errText = await response.text();
+        return NextResponse.json(
+          {
+            error: `HF_TOKEN tidak valid atau tidak punya akses. Status: ${response.status}. Pastikan token punya permission "Make calls to Inference Providers". Detail: ${errText.slice(0, 200)}`,
           },
-          options: {
-            wait_for_model: true,
-            use_cache: false,
-          },
-        }),
+          { status: 401 }
+        );
+      }
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        lastError = `Model ${modelId} failed: HTTP ${response.status} — ${errText.slice(0, 150)}`;
+        console.error(lastError);
+        continue;
+      }
+
+      // Success — stream image back
+      const contentType = response.headers.get('content-type') || 'image/png';
+      const imageBuffer = await response.arrayBuffer();
+
+      if (imageBuffer.byteLength < 1000) {
+        lastError = `Model ${modelId} returned empty/invalid image`;
+        continue;
+      }
+
+      return new NextResponse(imageBuffer, {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-store',
+          'X-Model-Used': modelId,
+        },
       });
     }
 
-    // Model is loading — return friendly error
-    if (response.status === 503) {
-      const errBody = await response.json().catch(() => ({}));
-      const estTime = (errBody as { estimated_time?: number }).estimated_time;
-      return NextResponse.json(
-        {
-          error: `Model sedang loading di Hugging Face. Coba lagi dalam ${estTime ? Math.ceil(estTime) : 30} detik.`,
-          estimated_time: estTime,
-        },
-        { status: 503 }
-      );
-    }
-
-    if (!response.ok) {
-      const errText = await response.text();
-      console.error('HF error:', response.status, errText);
-      return NextResponse.json(
-        { error: `HuggingFace error: ${response.status}. ${errText.slice(0, 200)}` },
-        { status: 500 }
-      );
-    }
-
-    // Stream the image blob back to the client
-    const imageBlob = await response.blob();
-    const imageBuffer = await imageBlob.arrayBuffer();
-
-    return new NextResponse(imageBuffer, {
-      status: 200,
-      headers: {
-        'Content-Type': 'image/jpeg',
-        'Cache-Control': 'no-store',
+    // All models failed
+    return NextResponse.json(
+      {
+        error: `Semua model gagal. Error terakhir: ${lastError}. Pastikan HF_TOKEN valid dan coba lagi.`,
       },
-    });
+      { status: 500 }
+    );
   } catch (err: unknown) {
     console.error('Generate error:', err);
     const message = err instanceof Error ? err.message : 'Internal server error';
