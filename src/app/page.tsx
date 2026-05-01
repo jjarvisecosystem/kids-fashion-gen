@@ -78,9 +78,9 @@ function buildPrompt(cfg: {
   const accLabel = accessoryMap[cfg.accessory] || '';
 
   const stylePrompts: Record<string, string> = {
-    jumper_dress: `Professional flat lay product photography of a toddler girl jumper dress set (${cfg.size}). ${colorLabel} sleeveless jumper pinafore dress with wide suspender straps, white lace trim detail on bib, decorative silver buttons. Layered over a white puff sleeve inner blouse with bubble sleeves. ${accLabel}. Displayed on wooden hanger against clean white textured wall. Grid wire rack prop in background. Korean-China boutique style, Guangzhou 2026 kids fashion trend. Sharp focus, professional lighting, high detail on lace and stitching.`,
-    ribbed_ruffle: `Professional flat lay product photography of a toddler girl ribbed knit set (${cfg.size}). ${colorLabel} ribbed knit long-sleeve top with large exaggerated ruffle bib collar, white lace collar trim detail. Matching ${colorLabel} mini skirt with big bow accent at front waist. ${accLabel}. Laid flat on clean white background with wooden hanger. Cute brand tag hanging. Earth tone boutique aesthetic, Guangzhou 2026 toddler fashion. Crisp studio lighting, high detail on fabric texture.`,
-    denim_jumper: `Professional flat lay product photography of a toddler girl denim jumper dress set (${cfg.size}). Dark navy denim jumper overall dress with tiny polka dot print, white bow tie at chest, lace-edged front pocket. Layered over white puff sleeve blouse with bubble sleeves. ${accLabel}. Displayed on wooden hanger against textured white wall, grid wire rack backdrop. Guangzhou 2026 kids boutique style. Sharp professional lighting, detailed on denim texture and lace.`,
+    jumper_dress: `Professional flat lay product photography of a toddler girl jumper dress set (${cfg.size}). ${colorLabel} sleeveless jumper pinafore dress with wide suspender straps, white lace trim detail on bib, decorative silver buttons. Layered over a white puff sleeve inner blouse with bubble sleeves. ${accLabel}. Displayed on wooden hanger against clean white textured wall. Korean-China boutique style, Guangzhou 2026 kids fashion trend. Sharp focus, professional lighting, high detail on lace and stitching.`,
+    ribbed_ruffle: `Professional flat lay product photography of a toddler girl ribbed knit set (${cfg.size}). ${colorLabel} ribbed knit long-sleeve top with large exaggerated ruffle bib collar, white lace collar trim detail. Matching ${colorLabel} mini skirt with big bow accent at front waist. ${accLabel}. Laid flat on clean white background with wooden hanger. Earth tone boutique aesthetic, Guangzhou 2026 toddler fashion. Crisp studio lighting, high detail on fabric texture.`,
+    denim_jumper: `Professional flat lay product photography of a toddler girl denim jumper dress set (${cfg.size}). Dark navy denim jumper overall dress with tiny polka dot print, white bow tie at chest, lace-edged front pocket. Layered over white puff sleeve blouse with bubble sleeves. ${accLabel}. Displayed on wooden hanger against textured white wall. Guangzhou 2026 kids boutique style. Sharp professional lighting, detailed on denim texture and lace.`,
     korean_blouse: `Professional flat lay product photography of a toddler girl blouse and culottes set (${cfg.size}). ${colorLabel} TC fabric boxy-cut short sleeve blouse with exaggerated puff shoulders, white peter-pan collar with lace trim. Matching ${colorLabel} high-waisted wide culottes with white fabric bow belt. ${accLabel}. Clean white surface flat lay, natural studio lighting. Korean-China minimalist boutique aesthetic, Shenzhen 2026 kids fashion. Photorealistic 8k, sharp seam detail.`,
     colorblock_jacket: `Professional flat lay product photography of a toddler boy 2-piece set (${cfg.size}). Colorblock windbreaker jacket split yellow and royal blue panels, stand collar, center zip, cartoon dragon mascot chest print. Matching royal blue cargo shorts with large side pockets and elastic waistband with white drawstring. ${accLabel}. Top-down flat lay on clean grey background. Guangzhou Guochao streetwear style 2026. Sharp stitching detail, crisp studio lighting.`,
     stripe_set: `Professional flat lay product photography of a toddler boy 2-piece sporty set (${cfg.size}). Oversized white TC fabric t-shirt with ${colorLabel} sleeve color block stripes and thick ribbed collar. Matching ${colorLabel} shorts with white side piping and elastic waistband. ${accLabel}. Flat lay on clean grey background, top-down view. Guangzhou youth sports trend 2026. Crisp wrinkle-free fabric appearance, sharp stitch detail.`,
@@ -97,6 +97,7 @@ export default function Home() {
   const [color, setColor] = useState('sage_green');
   const [accessory, setAccessory] = useState('bear_bag');
   const [size, setSize] = useState('3T (100-110cm)');
+  const [customNotes, setCustomNotes] = useState('');
   const [loading, setLoading] = useState(false);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [prevImageUrl, setPrevImageUrl] = useState<string | null>(null);
@@ -130,7 +131,11 @@ export default function Home() {
     setSeedUsed(null);
     setModelUsed(null);
 
-    const prompt = buildPrompt({ gender, style, color, accessory, size });
+    // Merge base prompt + custom notes
+    const basePrompt = buildPrompt({ gender, style, color, accessory, size });
+    const prompt = customNotes.trim()
+      ? `${basePrompt} Additional specific requirements: ${customNotes.trim()}.`
+      : basePrompt;
 
     try {
       const res = await fetch('/api/generate', {
@@ -144,7 +149,6 @@ export default function Home() {
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
 
-      // Read seed & model from response headers
       setSeedUsed(res.headers.get('X-Seed-Used'));
       setModelUsed(res.headers.get('X-Model-Used'));
 
@@ -155,7 +159,6 @@ export default function Home() {
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Terjadi kesalahan';
       setError(msg);
-      // Restore prev image on error
       if (prevImageUrl) setImageUrl(prevImageUrl);
     } finally {
       setLoading(false);
@@ -239,7 +242,6 @@ export default function Home() {
                 <button
                   key={c.value}
                   onClick={() => setColor(c.value)}
-                  title={c.label}
                   className="flex items-center gap-2 px-3 py-2 rounded-lg border text-xs transition-all"
                   style={{
                     borderColor: color === c.value ? '#2d1f14' : '#e0d6cc',
@@ -301,7 +303,53 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Generate + Regenerate Buttons */}
+          {/* ── CUSTOM NOTES ── */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-xs font-medium uppercase tracking-widest" style={{ color: '#8a7060' }}>
+                Custom Notes
+              </label>
+              {customNotes && (
+                <button
+                  onClick={() => setCustomNotes('')}
+                  className="text-xs"
+                  style={{ color: '#c4b5a5' }}
+                >
+                  hapus
+                </button>
+              )}
+            </div>
+            <textarea
+              value={customNotes}
+              onChange={(e) => setCustomNotes(e.target.value)}
+              placeholder={'Contoh:\n• bordir bunga kecil di saku depan\n• warna aksen putih gading\n• ada logo brand kecil di lengan\n• model tali pinggang adjustable'}
+              rows={4}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: '12px',
+                border: `1px solid ${customNotes ? '#2d1f14' : '#e0d6cc'}`,
+                background: '#ffffff',
+                color: '#3d2c20',
+                fontSize: '12px',
+                lineHeight: '1.7',
+                resize: 'vertical',
+                outline: 'none',
+                fontFamily: 'inherit',
+                transition: 'border-color 0.15s',
+              }}
+            />
+            <div className="flex items-center justify-between mt-1.5">
+              <p className="text-xs" style={{ color: '#c4b5a5' }}>
+                Deskripsi bebas — ditambahkan ke prompt AI secara otomatis
+              </p>
+              <span className="text-xs" style={{ color: customNotes.length > 300 ? '#e8601a' : '#c4b5a5' }}>
+                {customNotes.length}/300
+              </span>
+            </div>
+          </div>
+
+          {/* Generate + Variasi Buttons */}
           <div className="flex gap-3">
             <button
               onClick={handleGenerate}
@@ -321,24 +369,15 @@ export default function Home() {
                   </svg>
                   Generating...
                 </span>
-              ) : genCount === 0 ? (
-                'Generate Desain'
-              ) : (
-                'Generate Baru'
-              )}
+              ) : genCount === 0 ? 'Generate Desain' : 'Generate Baru'}
             </button>
 
-            {/* Regenerate button — same settings, different seed */}
             {genCount > 0 && !loading && (
               <button
                 onClick={handleGenerate}
                 title="Generate ulang dengan seed berbeda — pilihan tetap sama"
                 className="px-4 py-4 rounded-xl border font-medium text-xs transition-all flex items-center gap-2"
-                style={{
-                  background: '#ffffff',
-                  borderColor: '#c4b5a5',
-                  color: '#6b5040',
-                }}
+                style={{ background: '#ffffff', borderColor: '#c4b5a5', color: '#6b5040' }}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/>
@@ -349,14 +388,14 @@ export default function Home() {
             )}
           </div>
 
-          {/* Info bar */}
+          {/* Info */}
           <div className="text-xs rounded-lg p-3" style={{ background: '#f0ebe4', color: '#8a7060' }}>
-            <strong style={{ color: '#6b5040' }}>Random seed otomatis</strong> setiap generate — pilihan yang sama akan menghasilkan variasi gambar berbeda.
+            <strong style={{ color: '#6b5040' }}>Random seed otomatis</strong> setiap generate.
             {genCount > 0 && (
               <span className="block mt-1" style={{ color: '#a08878' }}>
                 Sudah generate: {genCount}x
-                {modelShort && ` · Model: ${modelShort}`}
-                {seedUsed && ` · Seed: ${seedUsed}`}
+                {modelShort && ` · ${modelShort}`}
+                {seedUsed && ` · seed: ${seedUsed}`}
               </span>
             )}
           </div>
@@ -377,18 +416,13 @@ export default function Home() {
 
           <div
             className="rounded-2xl border overflow-hidden flex items-center justify-center"
-            style={{
-              minHeight: 420,
-              background: '#ffffff',
-              borderColor: '#e0d6cc',
-              position: 'relative',
-            }}
+            style={{ minHeight: 420, background: '#ffffff', borderColor: '#e0d6cc', position: 'relative' }}
           >
-            {/* Loading overlay — show prev image dimmed if available */}
+            {/* Loading with prev image dimmed */}
             {loading && prevImageUrl && (
               <div style={{ position: 'relative', width: '100%' }}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={prevImageUrl} alt="Previous design" className="w-full object-cover" style={{ opacity: 0.35, borderRadius: '16px 16px 0 0' }} />
+                <img src={prevImageUrl} alt="Previous" className="w-full object-cover" style={{ opacity: 0.3, borderRadius: '16px 16px 0 0' }} />
                 <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
                   <svg className="animate-spin" width="36" height="36" viewBox="0 0 24 24" fill="none">
                     <circle cx="12" cy="12" r="10" stroke="#8a7060" strokeWidth="2.5" strokeLinecap="round" strokeDasharray="31.4" strokeDashoffset="10"/>
@@ -406,7 +440,7 @@ export default function Home() {
                   </svg>
                 </div>
                 <p className="text-sm font-medium" style={{ color: '#6b5040' }}>Sedang generate...</p>
-                <p className="text-xs mt-1" style={{ color: '#a08878' }}>HF inference bisa 15–45 detik</p>
+                <p className="text-xs mt-1" style={{ color: '#a08878' }}>HF inference 15–45 detik</p>
               </div>
             )}
 
@@ -415,7 +449,7 @@ export default function Home() {
                 <div className="text-5xl mb-4">👗</div>
                 <p className="text-sm">Pilih opsi di kiri, lalu klik</p>
                 <p className="text-sm font-medium" style={{ color: '#8a7060' }}>Generate Desain</p>
-                <p className="text-xs mt-2" style={{ color: '#c4b5a5' }}>Setiap klik = seed random baru</p>
+                <p className="text-xs mt-2" style={{ color: '#c4b5a5' }}>Gunakan Custom Notes untuk detail spesifik</p>
               </div>
             )}
 
@@ -440,7 +474,7 @@ export default function Home() {
                   <a
                     href={imageUrl}
                     download={`kids-fashion-seed${seedUsed || 'x'}.png`}
-                    className="flex-1 py-2 text-center text-xs font-medium rounded-lg transition-all"
+                    className="flex-1 py-2 text-center text-xs font-medium rounded-lg"
                     style={{ background: '#2d1f14', color: '#f5efe0', display: 'block' }}
                   >
                     Download
@@ -448,9 +482,8 @@ export default function Home() {
                   <button
                     onClick={handleGenerate}
                     disabled={loading}
-                    className="px-4 py-2 rounded-lg text-xs font-medium border transition-all flex items-center gap-1"
+                    className="px-4 py-2 rounded-lg text-xs font-medium border flex items-center gap-1"
                     style={{ background: '#ffffff', borderColor: '#c4b5a5', color: '#6b5040' }}
-                    title="Generate variasi berbeda dengan setting yang sama"
                   >
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/>
@@ -463,9 +496,9 @@ export default function Home() {
             )}
           </div>
 
-          {/* Seed info badge */}
+          {/* Meta badges */}
           {seedUsed && !loading && (
-            <div className="mt-2 flex items-center gap-2">
+            <div className="mt-2 flex items-center gap-2 flex-wrap">
               <span className="text-xs px-2 py-1 rounded-full font-mono" style={{ background: '#f0ebe4', color: '#8a7060' }}>
                 seed: {seedUsed}
               </span>
@@ -476,10 +509,19 @@ export default function Home() {
               )}
             </div>
           )}
+
+          {/* Custom notes active indicator */}
+          {customNotes.trim() && !loading && imageUrl && (
+            <div className="mt-2 p-2.5 rounded-lg text-xs" style={{ background: '#f5f0e8', borderLeft: '3px solid #c4b5a5' }}>
+              <span className="font-medium" style={{ color: '#6b5040' }}>Notes aktif: </span>
+              <span style={{ color: '#8a7060' }}>
+                {customNotes.trim().slice(0, 120)}{customNotes.trim().length > 120 ? '...' : ''}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Footer */}
       <div className="text-center py-8 text-xs" style={{ color: '#c4b5a5' }}>
         Kids Fashion Gen · Guangzhou 2026 Trend · Powered by Hugging Face SDXL
       </div>
