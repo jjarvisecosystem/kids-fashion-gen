@@ -79,19 +79,12 @@ function buildPrompt(cfg: {
 
   const stylePrompts: Record<string, string> = {
     jumper_dress: `Professional flat lay product photography of a toddler girl jumper dress set (${cfg.size}). ${colorLabel} sleeveless jumper pinafore dress with wide suspender straps, white lace trim detail on bib, decorative silver buttons. Layered over a white puff sleeve inner blouse with bubble sleeves. ${accLabel}. Displayed on wooden hanger against clean white textured wall. Grid wire rack prop in background. Korean-China boutique style, Guangzhou 2026 kids fashion trend. Sharp focus, professional lighting, high detail on lace and stitching.`,
-
     ribbed_ruffle: `Professional flat lay product photography of a toddler girl ribbed knit set (${cfg.size}). ${colorLabel} ribbed knit long-sleeve top with large exaggerated ruffle bib collar, white lace collar trim detail. Matching ${colorLabel} mini skirt with big bow accent at front waist. ${accLabel}. Laid flat on clean white background with wooden hanger. Cute brand tag hanging. Earth tone boutique aesthetic, Guangzhou 2026 toddler fashion. Crisp studio lighting, high detail on fabric texture.`,
-
     denim_jumper: `Professional flat lay product photography of a toddler girl denim jumper dress set (${cfg.size}). Dark navy denim jumper overall dress with tiny polka dot print, white bow tie at chest, lace-edged front pocket. Layered over white puff sleeve blouse with bubble sleeves. ${accLabel}. Displayed on wooden hanger against textured white wall, grid wire rack backdrop. Guangzhou 2026 kids boutique style. Sharp professional lighting, detailed on denim texture and lace.`,
-
     korean_blouse: `Professional flat lay product photography of a toddler girl blouse and culottes set (${cfg.size}). ${colorLabel} TC fabric boxy-cut short sleeve blouse with exaggerated puff shoulders, white peter-pan collar with lace trim. Matching ${colorLabel} high-waisted wide culottes with white fabric bow belt. ${accLabel}. Clean white surface flat lay, natural studio lighting. Korean-China minimalist boutique aesthetic, Shenzhen 2026 kids fashion. Photorealistic 8k, sharp seam detail.`,
-
     colorblock_jacket: `Professional flat lay product photography of a toddler boy 2-piece set (${cfg.size}). Colorblock windbreaker jacket split yellow and royal blue panels, stand collar, center zip, cartoon dragon mascot chest print. Matching royal blue cargo shorts with large side pockets and elastic waistband with white drawstring. ${accLabel}. Top-down flat lay on clean grey background. Guangzhou Guochao streetwear style 2026. Sharp stitching detail, crisp studio lighting.`,
-
     stripe_set: `Professional flat lay product photography of a toddler boy 2-piece sporty set (${cfg.size}). Oversized white TC fabric t-shirt with ${colorLabel} sleeve color block stripes and thick ribbed collar. Matching ${colorLabel} shorts with white side piping and elastic waistband. ${accLabel}. Flat lay on clean grey background, top-down view. Guangzhou youth sports trend 2026. Crisp wrinkle-free fabric appearance, sharp stitch detail.`,
-
     cargo_street: `Professional flat lay product photography of a toddler boy streetwear set (${cfg.size}). ${colorLabel} oversized drop-shoulder t-shirt with asymmetric chest print UP-TOWN bold block typography. Matching wide-leg cargo pants with two large cargo side pockets and elastic waistband. ${accLabel}. Clean grey background flat lay, professional studio lighting. Guangzhou wholesale streetwear market style 2026. High detail on cargo pocket stitching.`,
-
     denim_adventure: `Professional flat lay product photography of a toddler boy jacket and pants set (${cfg.size}). Grey washed denim jacket with green colorblock left panel, snap buttons, ADVENTURE mountain typography print on chest. Matching ${colorLabel} cargo jogger pants with elastic waist. ${accLabel}. White background flat lay top-down. Guangzhou kids fashion trend 2026, earth tone outdoor aesthetic. Detailed denim texture, professional product photography.`,
   };
 
@@ -106,8 +99,11 @@ export default function Home() {
   const [size, setSize] = useState('3T (100-110cm)');
   const [loading, setLoading] = useState(false);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [prevImageUrl, setPrevImageUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [genPrompt, setGenPrompt] = useState('');
+  const [genCount, setGenCount] = useState(0);
+  const [seedUsed, setSeedUsed] = useState<string | null>(null);
+  const [modelUsed, setModelUsed] = useState<string | null>(null);
 
   const styles = gender === 'girl' ? STYLES_GIRL : STYLES_BOY;
   const colors = gender === 'girl' ? COLORS_GIRL : COLORS_BOY;
@@ -119,16 +115,22 @@ export default function Home() {
     setColor(g === 'girl' ? 'sage_green' : 'royal_blue');
     setAccessory(g === 'girl' ? 'bear_bag' : 'none');
     setImageUrl(null);
+    setPrevImageUrl(null);
     setError(null);
+    setGenCount(0);
+    setSeedUsed(null);
+    setModelUsed(null);
   };
 
   const handleGenerate = async () => {
     setLoading(true);
     setError(null);
+    if (imageUrl) setPrevImageUrl(imageUrl);
     setImageUrl(null);
+    setSeedUsed(null);
+    setModelUsed(null);
 
     const prompt = buildPrompt({ gender, style, color, accessory, size });
-    setGenPrompt(prompt);
 
     try {
       const res = await fetch('/api/generate', {
@@ -142,16 +144,25 @@ export default function Home() {
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
 
+      // Read seed & model from response headers
+      setSeedUsed(res.headers.get('X-Seed-Used'));
+      setModelUsed(res.headers.get('X-Model-Used'));
+
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       setImageUrl(url);
+      setGenCount((c) => c + 1);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Terjadi kesalahan';
       setError(msg);
+      // Restore prev image on error
+      if (prevImageUrl) setImageUrl(prevImageUrl);
     } finally {
       setLoading(false);
     }
   };
+
+  const modelShort = modelUsed ? modelUsed.split('/')[1] : null;
 
   return (
     <div className="min-h-screen" style={{ background: '#faf6f0' }}>
@@ -290,41 +301,79 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Generate Button */}
-          <button
-            onClick={handleGenerate}
-            disabled={loading}
-            className="w-full py-4 rounded-xl font-medium text-sm transition-all"
-            style={{
-              background: loading ? '#8a7060' : '#2d1f14',
-              color: '#f5efe0',
-              letterSpacing: 1,
-              cursor: loading ? 'not-allowed' : 'pointer',
-            }}
-          >
-            {loading ? (
-              <span className="flex items-center justify-center gap-3">
-                <svg className="animate-spin" width="18" height="18" viewBox="0 0 24 24" fill="none">
-                  <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeDasharray="31.4" strokeDashoffset="10"/>
-                </svg>
-                Generating... (15–45 detik)
-              </span>
-            ) : (
-              'Generate Desain'
-            )}
-          </button>
+          {/* Generate + Regenerate Buttons */}
+          <div className="flex gap-3">
+            <button
+              onClick={handleGenerate}
+              disabled={loading}
+              className="flex-1 py-4 rounded-xl font-medium text-sm transition-all"
+              style={{
+                background: loading ? '#8a7060' : '#2d1f14',
+                color: '#f5efe0',
+                letterSpacing: 1,
+                cursor: loading ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {loading ? (
+                <span className="flex items-center justify-center gap-3">
+                  <svg className="animate-spin" width="16" height="16" viewBox="0 0 24 24" fill="none">
+                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeDasharray="31.4" strokeDashoffset="10"/>
+                  </svg>
+                  Generating...
+                </span>
+              ) : genCount === 0 ? (
+                'Generate Desain'
+              ) : (
+                'Generate Baru'
+              )}
+            </button>
 
-          {/* HF Note */}
+            {/* Regenerate button — same settings, different seed */}
+            {genCount > 0 && !loading && (
+              <button
+                onClick={handleGenerate}
+                title="Generate ulang dengan seed berbeda — pilihan tetap sama"
+                className="px-4 py-4 rounded-xl border font-medium text-xs transition-all flex items-center gap-2"
+                style={{
+                  background: '#ffffff',
+                  borderColor: '#c4b5a5',
+                  color: '#6b5040',
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+                Variasi
+              </button>
+            )}
+          </div>
+
+          {/* Info bar */}
           <div className="text-xs rounded-lg p-3" style={{ background: '#f0ebe4', color: '#8a7060' }}>
-            <strong style={{ color: '#6b5040' }}>Powered by Hugging Face</strong> · Model: SDXL-turbo (gratis, tanpa API key)
+            <strong style={{ color: '#6b5040' }}>Random seed otomatis</strong> setiap generate — pilihan yang sama akan menghasilkan variasi gambar berbeda.
+            {genCount > 0 && (
+              <span className="block mt-1" style={{ color: '#a08878' }}>
+                Sudah generate: {genCount}x
+                {modelShort && ` · Model: ${modelShort}`}
+                {seedUsed && ` · Seed: ${seedUsed}`}
+              </span>
+            )}
           </div>
         </div>
 
         {/* RIGHT: Result */}
         <div>
-          <label className="block text-xs font-medium uppercase tracking-widest mb-3" style={{ color: '#8a7060' }}>
-            Hasil Desain
-          </label>
+          <div className="flex items-center justify-between mb-3">
+            <label className="block text-xs font-medium uppercase tracking-widest" style={{ color: '#8a7060' }}>
+              Hasil Desain
+            </label>
+            {genCount > 1 && (
+              <span className="text-xs px-2 py-1 rounded-full" style={{ background: '#f0ebe4', color: '#8a7060' }}>
+                Variasi #{genCount}
+              </span>
+            )}
+          </div>
 
           <div
             className="rounded-2xl border overflow-hidden flex items-center justify-center"
@@ -332,9 +381,24 @@ export default function Home() {
               minHeight: 420,
               background: '#ffffff',
               borderColor: '#e0d6cc',
+              position: 'relative',
             }}
           >
-            {loading && (
+            {/* Loading overlay — show prev image dimmed if available */}
+            {loading && prevImageUrl && (
+              <div style={{ position: 'relative', width: '100%' }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={prevImageUrl} alt="Previous design" className="w-full object-cover" style={{ opacity: 0.35, borderRadius: '16px 16px 0 0' }} />
+                <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                  <svg className="animate-spin" width="36" height="36" viewBox="0 0 24 24" fill="none">
+                    <circle cx="12" cy="12" r="10" stroke="#8a7060" strokeWidth="2.5" strokeLinecap="round" strokeDasharray="31.4" strokeDashoffset="10"/>
+                  </svg>
+                  <p className="text-xs mt-3 font-medium" style={{ color: '#6b5040' }}>Generating variasi baru...</p>
+                </div>
+              </div>
+            )}
+
+            {loading && !prevImageUrl && (
               <div className="text-center p-8">
                 <div className="w-16 h-16 mx-auto mb-4 rounded-full flex items-center justify-center" style={{ background: '#f0ebe4' }}>
                   <svg className="animate-spin" width="32" height="32" viewBox="0 0 24 24" fill="none">
@@ -351,21 +415,19 @@ export default function Home() {
                 <div className="text-5xl mb-4">👗</div>
                 <p className="text-sm">Pilih opsi di kiri, lalu klik</p>
                 <p className="text-sm font-medium" style={{ color: '#8a7060' }}>Generate Desain</p>
+                <p className="text-xs mt-2" style={{ color: '#c4b5a5' }}>Setiap klik = seed random baru</p>
               </div>
             )}
 
-            {error && (
+            {error && !imageUrl && (
               <div className="p-6 text-center">
                 <div className="text-4xl mb-3">⚠️</div>
-                <p className="text-sm font-medium text-red-600 mb-1">Gagal generate</p>
-                <p className="text-xs" style={{ color: '#8a7060' }}>{error}</p>
-                <p className="text-xs mt-3" style={{ color: '#a08878' }}>
-                  Pastikan HF_TOKEN sudah diset di Vercel environment variables
-                </p>
+                <p className="text-sm font-medium text-red-600 mb-2">Gagal generate</p>
+                <p className="text-xs leading-relaxed" style={{ color: '#8a7060' }}>{error}</p>
               </div>
             )}
 
-            {imageUrl && (
+            {!loading && imageUrl && (
               <div className="w-full">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -374,25 +436,44 @@ export default function Home() {
                   className="w-full object-cover"
                   style={{ borderRadius: '16px 16px 0 0' }}
                 />
-                <div className="p-4 border-t" style={{ borderColor: '#e0d6cc' }}>
+                <div className="p-3 border-t flex gap-2" style={{ borderColor: '#e0d6cc' }}>
                   <a
                     href={imageUrl}
-                    download="kids-fashion-design.png"
-                    className="block w-full py-2 text-center text-xs font-medium rounded-lg transition-all"
-                    style={{ background: '#2d1f14', color: '#f5efe0' }}
+                    download={`kids-fashion-seed${seedUsed || 'x'}.png`}
+                    className="flex-1 py-2 text-center text-xs font-medium rounded-lg transition-all"
+                    style={{ background: '#2d1f14', color: '#f5efe0', display: 'block' }}
                   >
-                    Download Gambar
+                    Download
                   </a>
+                  <button
+                    onClick={handleGenerate}
+                    disabled={loading}
+                    className="px-4 py-2 rounded-lg text-xs font-medium border transition-all flex items-center gap-1"
+                    style={{ background: '#ffffff', borderColor: '#c4b5a5', color: '#6b5040' }}
+                    title="Generate variasi berbeda dengan setting yang sama"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/>
+                      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                    </svg>
+                    Variasi
+                  </button>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Prompt Preview */}
-          {genPrompt && (
-            <div className="mt-4 p-3 rounded-xl text-xs" style={{ background: '#f0ebe4', color: '#8a7060' }}>
-              <div className="font-medium mb-1" style={{ color: '#6b5040' }}>Prompt yang digenerate:</div>
-              <div className="leading-relaxed line-clamp-4">{genPrompt}</div>
+          {/* Seed info badge */}
+          {seedUsed && !loading && (
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-xs px-2 py-1 rounded-full font-mono" style={{ background: '#f0ebe4', color: '#8a7060' }}>
+                seed: {seedUsed}
+              </span>
+              {modelShort && (
+                <span className="text-xs px-2 py-1 rounded-full" style={{ background: '#f0ebe4', color: '#8a7060' }}>
+                  {modelShort}
+                </span>
+              )}
             </div>
           )}
         </div>

@@ -4,19 +4,77 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 // New HF Router API — correct 2025 endpoint format
-// Docs: https://huggingface.co/docs/api-inference/tasks/text-to-image
 const HF_ROUTER_BASE = 'https://router.huggingface.co/hf-inference/models';
 
 // Models to try in order (all free with HF token)
 const MODELS = [
-  'stabilityai/stable-diffusion-xl-base-1.0',  // SDXL - best quality
-  'black-forest-labs/FLUX.1-schnell',           // FLUX schnell - fast
-  'stabilityai/stable-diffusion-2-1',           // SD 2.1 - reliable fallback
+  'stabilityai/stable-diffusion-xl-base-1.0',
+  'black-forest-labs/FLUX.1-schnell',
+  'stabilityai/stable-diffusion-2-1',
 ];
+
+// Style modifier pool — randomly injected to vary output per generation
+const STYLE_MODIFIERS = [
+  'shot from slightly above, centered composition',
+  'shot directly from above, perfectly symmetrical layout',
+  'slight angle, artistic flat lay composition',
+  'close-up detail shot, emphasizing fabric texture',
+  'wide flat lay showing full outfit with breathing room',
+  'editorial magazine style flat lay',
+  'minimalist product photography, lots of negative space',
+  'lifestyle flat lay with subtle prop shadows',
+];
+
+// Lighting variations
+const LIGHTING_VARIANTS = [
+  'soft natural window lighting',
+  'bright studio strobe lighting',
+  'warm golden hour soft light',
+  'clean diffused softbox lighting',
+  'high-key white studio lighting',
+  'neutral daylight balanced lighting',
+];
+
+// Background surface variations
+const BACKGROUND_VARIANTS = [
+  'clean white marble surface',
+  'pure white seamless background',
+  'light grey concrete texture',
+  'soft cream linen fabric background',
+  'white wooden plank surface',
+  'pale neutral textured surface',
+  'light beige smooth surface',
+];
+
+function getRandomItem<T>(arr: T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function buildVariedPrompt(basePrompt: string): { variedPrompt: string; seed: number } {
+  const seed = Math.floor(Math.random() * 2147483647);
+  const styleModifier = getRandomItem(STYLE_MODIFIERS);
+  const lighting = getRandomItem(LIGHTING_VARIANTS);
+  const background = getRandomItem(BACKGROUND_VARIANTS);
+
+  // Replace background keywords with a random surface variation
+  let variedPrompt = basePrompt
+    .replace(/clean white background/gi, background)
+    .replace(/clean grey background/gi, background)
+    .replace(/clean white surface/gi, background)
+    .replace(/white background flat lay/gi, `${background} flat lay`)
+    .replace(/grey background/gi, background)
+    .replace(/white surface/gi, background);
+
+  // Append style + lighting modifiers
+  variedPrompt += ` ${styleModifier}. ${lighting}.`;
+
+  return { variedPrompt, seed };
+}
 
 async function tryModel(
   modelId: string,
   prompt: string,
+  seed: number,
   hfToken: string | undefined
 ): Promise<Response> {
   const url = `${HF_ROUTER_BASE}/${modelId}`;
@@ -34,11 +92,12 @@ async function tryModel(
     inputs: prompt,
     parameters: {
       negative_prompt:
-        'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate',
+        'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate, monochrome',
       width: 768,
       height: 1024,
       guidance_scale: 7.5,
       num_inference_steps: 25,
+      seed: seed,
     },
   });
 
@@ -65,6 +124,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Build a varied prompt + random seed every call
+    const { variedPrompt, seed } = buildVariedPrompt(prompt);
+    console.log(`Seed: ${seed} | Prompt: ${variedPrompt.slice(0, 120)}...`);
+
     let lastError = '';
 
     // Try each model in sequence until one works
@@ -73,23 +136,22 @@ export async function POST(req: NextRequest) {
       let response: Response;
 
       try {
-        response = await tryModel(modelId, prompt, hfToken);
+        response = await tryModel(modelId, variedPrompt, seed, hfToken);
       } catch (fetchErr) {
         lastError = `Fetch failed for ${modelId}: ${fetchErr}`;
         console.error(lastError);
         continue;
       }
 
-      // Model is warming up
+      // Model is warming up — wait & retry once
       if (response.status === 503) {
         const errBody = await response.json().catch(() => ({}));
         const estTime = (errBody as { estimated_time?: number }).estimated_time;
-        lastError = `Model ${modelId} sedang warming up (${Math.ceil(estTime ?? 20)}s)`;
+        lastError = `Model ${modelId} warming up (${Math.ceil(estTime ?? 20)}s)`;
         console.log(lastError);
-        // Wait briefly then retry same model once
         await new Promise((r) => setTimeout(r, 3000));
         try {
-          response = await tryModel(modelId, prompt, hfToken);
+          response = await tryModel(modelId, variedPrompt, seed, hfToken);
         } catch {
           continue;
         }
@@ -116,7 +178,7 @@ export async function POST(req: NextRequest) {
         continue;
       }
 
-      // Success — stream image back
+      // Success — return image
       const contentType = response.headers.get('content-type') || 'image/png';
       const imageBuffer = await response.arrayBuffer();
 
@@ -131,15 +193,13 @@ export async function POST(req: NextRequest) {
           'Content-Type': contentType,
           'Cache-Control': 'no-store',
           'X-Model-Used': modelId,
+          'X-Seed-Used': String(seed),
         },
       });
     }
 
-    // All models failed
     return NextResponse.json(
-      {
-        error: `Semua model gagal. Error terakhir: ${lastError}. Pastikan HF_TOKEN valid dan coba lagi.`,
-      },
+      { error: `Semua model gagal. Error terakhir: ${lastError}. Pastikan HF_TOKEN valid dan coba lagi.` },
       { status: 500 }
     );
   } catch (err: unknown) {
