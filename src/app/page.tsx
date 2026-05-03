@@ -523,7 +523,7 @@ export default function Home() {
       </div>
 
       <div className="text-center py-8 text-xs" style={{ color: '#c4b5a5' }}>
-        Kids Fashion Gen · Guangzhou 2026 Trend · Powered by Hugging Face SDXL
+        Kids Fashion Gen · Guangzhou 2026 Trend · Powered by Pollinations.ai (Free)
       </div>
     </div>
   );
