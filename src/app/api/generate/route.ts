@@ -1,35 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { InferenceClient } from '@huggingface/inference';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-// ─── Provider configs ────────────────────────────────────────────────────────
-// hf-inference dropped text-to-image in July 2025.
-// We now use third-party providers routed through HF — same HF_TOKEN works.
-// Docs: https://huggingface.co/docs/inference-providers
-
-const PROVIDERS = [
-  {
-    // fal-ai: supports FLUX.1-schnell — fast & free tier
-    provider: 'fal-ai',
-    model: 'black-forest-labs/FLUX.1-schnell',
-    url: 'https://router.huggingface.co/fal-ai/models/black-forest-labs/FLUX.1-schnell',
-  },
-  {
-    // nebius: supports SDXL — good quality fallback
-    provider: 'nebius',
-    model: 'stabilityai/stable-diffusion-xl-base-1.0',
-    url: 'https://router.huggingface.co/nebius/models/stabilityai/stable-diffusion-xl-base-1.0',
-  },
-  {
-    // together: supports FLUX.1-schnell as final fallback
-    provider: 'together',
-    model: 'black-forest-labs/FLUX.1-schnell',
-    url: 'https://router.huggingface.co/together/models/black-forest-labs/FLUX.1-schnell',
-  },
-];
-
-// ─── Style / lighting / background randomizers ───────────────────────────────
+// ─── Randomizers ──────────────────────────────────────────────────────────────
 const STYLE_MODIFIERS = [
   'shot from slightly above, centered composition',
   'shot directly from above, perfectly symmetrical layout',
@@ -40,7 +15,6 @@ const STYLE_MODIFIERS = [
   'wide flat lay showing full outfit with breathing room',
   'close-up detail shot, emphasizing fabric texture',
 ];
-
 const LIGHTING_VARIANTS = [
   'soft natural window lighting',
   'bright studio strobe lighting',
@@ -49,7 +23,6 @@ const LIGHTING_VARIANTS = [
   'high-key white studio lighting',
   'neutral daylight balanced lighting',
 ];
-
 const BACKGROUND_VARIANTS = [
   'clean white marble surface',
   'pure white seamless background',
@@ -60,171 +33,122 @@ const BACKGROUND_VARIANTS = [
   'light beige smooth surface',
 ];
 
-function getRandomItem<T>(arr: T[]): T {
+function pick<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-function buildVariedPrompt(basePrompt: string): { variedPrompt: string; seed: number } {
+function buildVariedPrompt(base: string): { prompt: string; seed: number } {
   const seed = Math.floor(Math.random() * 2147483647);
-  const styleModifier = getRandomItem(STYLE_MODIFIERS);
-  const lighting = getRandomItem(LIGHTING_VARIANTS);
-  const background = getRandomItem(BACKGROUND_VARIANTS);
-
-  let variedPrompt = basePrompt
-    .replace(/clean white background/gi, background)
-    .replace(/clean grey background/gi, background)
-    .replace(/clean white surface/gi, background)
-    .replace(/white background flat lay/gi, `${background} flat lay`)
-    .replace(/grey background/gi, background)
-    .replace(/white surface/gi, background);
-
-  variedPrompt += ` ${styleModifier}. ${lighting}.`;
-  return { variedPrompt, seed };
+  let prompt = base
+    .replace(/clean white background/gi, pick(BACKGROUND_VARIANTS))
+    .replace(/clean grey background/gi, pick(BACKGROUND_VARIANTS))
+    .replace(/clean white surface/gi, pick(BACKGROUND_VARIANTS))
+    .replace(/white background flat lay/gi, `${pick(BACKGROUND_VARIANTS)} flat lay`)
+    .replace(/grey background/gi, pick(BACKGROUND_VARIANTS))
+    .replace(/white surface/gi, pick(BACKGROUND_VARIANTS));
+  prompt += ` ${pick(STYLE_MODIFIERS)}. ${pick(LIGHTING_VARIANTS)}.`;
+  return { prompt, seed };
 }
 
-// ─── Per-provider request builder ────────────────────────────────────────────
-function buildRequestBody(providerName: string, prompt: string, seed: number): string {
-  // fal-ai & together use a slightly different param shape for FLUX
-  if (providerName === 'fal-ai' || providerName === 'together') {
-    return JSON.stringify({
-      inputs: prompt,
-      parameters: {
-        negative_prompt:
-          'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate, monochrome',
-        num_inference_steps: 4,   // FLUX schnell is optimized for 4 steps
-        guidance_scale: 0,        // schnell uses guidance_scale 0
-        width: 768,
-        height: 1024,
-        seed,
-      },
-    });
-  }
+const PROVIDER_ATTEMPTS = [
+  { provider: 'fal-ai',    model: 'black-forest-labs/FLUX.1-schnell' },
+  { provider: 'replicate', model: 'black-forest-labs/FLUX.1-schnell' },
+  { provider: 'together',  model: 'black-forest-labs/FLUX.1-schnell' },
+  { provider: 'auto',      model: 'black-forest-labs/FLUX.1-schnell' },
+] as const;
 
-  // nebius / SDXL
-  return JSON.stringify({
-    inputs: prompt,
-    parameters: {
-      negative_prompt:
-        'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate, monochrome',
-      num_inference_steps: 25,
-      guidance_scale: 7.5,
-      width: 768,
-      height: 1024,
-      seed,
-    },
-  });
-}
+const NEGATIVE_PROMPT =
+  'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate, monochrome, nsfw';
 
-// ─── Main handler ─────────────────────────────────────────────────────────────
 export async function POST(req: NextRequest) {
   try {
-    const { prompt } = await req.json();
-
-    if (!prompt || typeof prompt !== 'string') {
+    const { prompt: basePrompt } = await req.json();
+    if (!basePrompt || typeof basePrompt !== 'string') {
       return NextResponse.json({ error: 'Prompt tidak valid' }, { status: 400 });
     }
 
     const hfToken = process.env.HF_TOKEN;
     if (!hfToken) {
       return NextResponse.json(
-        {
-          error:
-            'HF_TOKEN belum diset. Buka Vercel Dashboard → Project → Settings → Environment Variables → tambahkan HF_TOKEN. Token gratis di huggingface.co/settings/tokens',
-        },
+        { error: 'HF_TOKEN belum diset. Buka Vercel Dashboard → Project → Settings → Environment Variables → tambahkan HF_TOKEN. Token gratis di huggingface.co/settings/tokens' },
         { status: 401 }
       );
     }
 
-    const { variedPrompt, seed } = buildVariedPrompt(prompt);
-    console.log(`Seed: ${seed} | Prompt snippet: ${variedPrompt.slice(0, 100)}...`);
+    const { prompt, seed } = buildVariedPrompt(basePrompt);
+    console.log(`Seed: ${seed} | ${prompt.slice(0, 80)}...`);
 
+    const client = new InferenceClient(hfToken);
     let lastError = '';
 
-    for (const { provider, model, url } of PROVIDERS) {
-      console.log(`Trying provider: ${provider} | model: ${model}`);
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Accept': 'image/png,image/jpeg,image/*',
-        'Authorization': `Bearer ${hfToken}`,
-      };
-
-      const body = buildRequestBody(provider, variedPrompt, seed);
-
-      let response: Response;
+    for (const { provider, model } of PROVIDER_ATTEMPTS) {
+      console.log(`Trying provider: ${provider}`);
       try {
-        response = await fetch(url, { method: 'POST', headers, body });
-      } catch (fetchErr) {
-        lastError = `Network error for ${provider}: ${fetchErr}`;
-        console.error(lastError);
-        continue;
-      }
+        // SDK returns Blob — cast via unknown to avoid TS mismatch
+        const result = await client.textToImage({
+          provider,
+          model,
+          inputs: prompt,
+          parameters: {
+            negative_prompt: NEGATIVE_PROMPT,
+            width: 768,
+            height: 1024,
+            num_inference_steps: 4,
+            guidance_scale: 0,
+            seed,
+          },
+        });
 
-      // Model warming up — wait 3s and retry once
-      if (response.status === 503) {
-        const errBody = await response.json().catch(() => ({}));
-        const estTime = (errBody as { estimated_time?: number }).estimated_time;
-        console.log(`${provider} warming up (~${Math.ceil(estTime ?? 20)}s), retrying...`);
-        await new Promise((r) => setTimeout(r, 3000));
-        try {
-          response = await fetch(url, { method: 'POST', headers, body });
-        } catch {
-          lastError = `${provider} still unavailable after retry`;
+        // The SDK resolves to Blob in Node.js environment
+        const blob = result as unknown as Blob;
+        const buffer = await blob.arrayBuffer();
+
+        if (buffer.byteLength < 1000) {
+          lastError = `${provider} returned image too small (${buffer.byteLength}b)`;
+          console.error(lastError);
           continue;
         }
-      }
 
-      // Auth error — fail fast, no point trying other providers
-      if (response.status === 401 || response.status === 403) {
-        const errText = await response.text().catch(() => '');
-        return NextResponse.json(
-          {
-            error: `HF_TOKEN tidak valid atau tidak punya akses ke provider ${provider}. Status: ${response.status}. Pastikan token aktif di huggingface.co/settings/tokens. Detail: ${errText.slice(0, 200)}`,
+        console.log(`✓ Success via ${provider} | ${buffer.byteLength}b`);
+
+        return new NextResponse(buffer, {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/png',
+            'Cache-Control': 'no-store',
+            'X-Provider-Used': provider,
+            'X-Model-Used': model,
+            'X-Seed-Used': String(seed),
           },
-          { status: 401 }
-        );
-      }
+        });
 
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        lastError = `${provider}/${model} → HTTP ${response.status}: ${errText.slice(0, 200)}`;
-        console.error(lastError);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = `${provider}: ${msg.slice(0, 200)}`;
+        console.error(`✗ ${provider} failed: ${msg.slice(0, 120)}`);
+
+        // Auth error — stop trying other providers
+        if (
+          msg.includes('401') || msg.includes('403') ||
+          msg.includes('unauthorized') || msg.includes('Unauthorized')
+        ) {
+          return NextResponse.json(
+            { error: `HF_TOKEN tidak valid atau expired. Perbarui token di huggingface.co/settings/tokens lalu update di Vercel Environment Variables. Detail: ${msg.slice(0, 200)}` },
+            { status: 401 }
+          );
+        }
         continue;
       }
-
-      // ─── Success ──────────────────────────────────────────────────────────
-      const contentType = response.headers.get('content-type') || 'image/png';
-      const imageBuffer = await response.arrayBuffer();
-
-      if (imageBuffer.byteLength < 1000) {
-        lastError = `${provider} returned empty image (${imageBuffer.byteLength} bytes)`;
-        console.error(lastError);
-        continue;
-      }
-
-      console.log(`✓ Success via ${provider} | size: ${imageBuffer.byteLength} bytes`);
-
-      return new NextResponse(imageBuffer, {
-        status: 200,
-        headers: {
-          'Content-Type': contentType,
-          'Cache-Control': 'no-store',
-          'X-Provider-Used': provider,
-          'X-Model-Used': model,
-          'X-Seed-Used': String(seed),
-        },
-      });
     }
 
-    // All providers failed
     return NextResponse.json(
       {
-        error: `Semua provider gagal. Error terakhir: ${lastError}. Coba lagi dalam beberapa detik, atau pastikan HF_TOKEN masih valid di huggingface.co/settings/tokens.`,
+        error: `Semua provider gagal. Error terakhir: ${lastError}\n\nTips: (1) Cek HF_TOKEN masih valid di huggingface.co/settings/tokens (2) Cek monthly credits di huggingface.co/settings/billing — akun free dapat kredit terbatas per bulan.`,
       },
       { status: 500 }
     );
+
   } catch (err: unknown) {
-    console.error('Unexpected error:', err);
     const message = err instanceof Error ? err.message : 'Internal server error';
     return NextResponse.json({ error: message }, { status: 500 });
   }
