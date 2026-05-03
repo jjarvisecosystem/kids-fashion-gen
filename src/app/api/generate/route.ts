@@ -3,29 +3,44 @@ import { NextRequest, NextResponse } from 'next/server';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-// New HF Router API — correct 2025 endpoint format
-const HF_ROUTER_BASE = 'https://router.huggingface.co/hf-inference/models';
+// ─── Provider configs ────────────────────────────────────────────────────────
+// hf-inference dropped text-to-image in July 2025.
+// We now use third-party providers routed through HF — same HF_TOKEN works.
+// Docs: https://huggingface.co/docs/inference-providers
 
-// Models to try in order (all free with HF token)
-const MODELS = [
-  'stabilityai/stable-diffusion-xl-base-1.0',
-  'black-forest-labs/FLUX.1-schnell',
-  'stabilityai/stable-diffusion-2-1',
+const PROVIDERS = [
+  {
+    // fal-ai: supports FLUX.1-schnell — fast & free tier
+    provider: 'fal-ai',
+    model: 'black-forest-labs/FLUX.1-schnell',
+    url: 'https://router.huggingface.co/fal-ai/models/black-forest-labs/FLUX.1-schnell',
+  },
+  {
+    // nebius: supports SDXL — good quality fallback
+    provider: 'nebius',
+    model: 'stabilityai/stable-diffusion-xl-base-1.0',
+    url: 'https://router.huggingface.co/nebius/models/stabilityai/stable-diffusion-xl-base-1.0',
+  },
+  {
+    // together: supports FLUX.1-schnell as final fallback
+    provider: 'together',
+    model: 'black-forest-labs/FLUX.1-schnell',
+    url: 'https://router.huggingface.co/together/models/black-forest-labs/FLUX.1-schnell',
+  },
 ];
 
-// Style modifier pool — randomly injected to vary output per generation
+// ─── Style / lighting / background randomizers ───────────────────────────────
 const STYLE_MODIFIERS = [
   'shot from slightly above, centered composition',
   'shot directly from above, perfectly symmetrical layout',
   'slight angle, artistic flat lay composition',
-  'close-up detail shot, emphasizing fabric texture',
-  'wide flat lay showing full outfit with breathing room',
   'editorial magazine style flat lay',
   'minimalist product photography, lots of negative space',
   'lifestyle flat lay with subtle prop shadows',
+  'wide flat lay showing full outfit with breathing room',
+  'close-up detail shot, emphasizing fabric texture',
 ];
 
-// Lighting variations
 const LIGHTING_VARIANTS = [
   'soft natural window lighting',
   'bright studio strobe lighting',
@@ -35,7 +50,6 @@ const LIGHTING_VARIANTS = [
   'neutral daylight balanced lighting',
 ];
 
-// Background surface variations
 const BACKGROUND_VARIANTS = [
   'clean white marble surface',
   'pure white seamless background',
@@ -56,7 +70,6 @@ function buildVariedPrompt(basePrompt: string): { variedPrompt: string; seed: nu
   const lighting = getRandomItem(LIGHTING_VARIANTS);
   const background = getRandomItem(BACKGROUND_VARIANTS);
 
-  // Replace background keywords with a random surface variation
   let variedPrompt = basePrompt
     .replace(/clean white background/gi, background)
     .replace(/clean grey background/gi, background)
@@ -65,45 +78,44 @@ function buildVariedPrompt(basePrompt: string): { variedPrompt: string; seed: nu
     .replace(/grey background/gi, background)
     .replace(/white surface/gi, background);
 
-  // Append style + lighting modifiers
   variedPrompt += ` ${styleModifier}. ${lighting}.`;
-
   return { variedPrompt, seed };
 }
 
-async function tryModel(
-  modelId: string,
-  prompt: string,
-  seed: number,
-  hfToken: string | undefined
-): Promise<Response> {
-  const url = `${HF_ROUTER_BASE}/${modelId}`;
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Accept': 'image/png',
-  };
-
-  if (hfToken) {
-    headers['Authorization'] = `Bearer ${hfToken}`;
+// ─── Per-provider request builder ────────────────────────────────────────────
+function buildRequestBody(providerName: string, prompt: string, seed: number): string {
+  // fal-ai & together use a slightly different param shape for FLUX
+  if (providerName === 'fal-ai' || providerName === 'together') {
+    return JSON.stringify({
+      inputs: prompt,
+      parameters: {
+        negative_prompt:
+          'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate, monochrome',
+        num_inference_steps: 4,   // FLUX schnell is optimized for 4 steps
+        guidance_scale: 0,        // schnell uses guidance_scale 0
+        width: 768,
+        height: 1024,
+        seed,
+      },
+    });
   }
 
-  const body = JSON.stringify({
+  // nebius / SDXL
+  return JSON.stringify({
     inputs: prompt,
     parameters: {
       negative_prompt:
         'blurry, low quality, deformed, ugly, bad anatomy, watermark, text overlay, cartoon, anime, painting, distorted, low resolution, extra limbs, duplicate, monochrome',
+      num_inference_steps: 25,
+      guidance_scale: 7.5,
       width: 768,
       height: 1024,
-      guidance_scale: 7.5,
-      num_inference_steps: 25,
-      seed: seed,
+      seed,
     },
   });
-
-  return fetch(url, { method: 'POST', headers, body });
 }
 
+// ─── Main handler ─────────────────────────────────────────────────────────────
 export async function POST(req: NextRequest) {
   try {
     const { prompt } = await req.json();
@@ -113,59 +125,61 @@ export async function POST(req: NextRequest) {
     }
 
     const hfToken = process.env.HF_TOKEN;
-
     if (!hfToken) {
       return NextResponse.json(
         {
           error:
-            'HF_TOKEN belum diset. Tambahkan environment variable HF_TOKEN di Vercel Dashboard → Settings → Environment Variables. Token gratis di huggingface.co/settings/tokens',
+            'HF_TOKEN belum diset. Buka Vercel Dashboard → Project → Settings → Environment Variables → tambahkan HF_TOKEN. Token gratis di huggingface.co/settings/tokens',
         },
         { status: 401 }
       );
     }
 
-    // Build a varied prompt + random seed every call
     const { variedPrompt, seed } = buildVariedPrompt(prompt);
-    console.log(`Seed: ${seed} | Prompt: ${variedPrompt.slice(0, 120)}...`);
+    console.log(`Seed: ${seed} | Prompt snippet: ${variedPrompt.slice(0, 100)}...`);
 
     let lastError = '';
 
-    // Try each model in sequence until one works
-    for (const modelId of MODELS) {
-      console.log(`Trying model: ${modelId}`);
-      let response: Response;
+    for (const { provider, model, url } of PROVIDERS) {
+      console.log(`Trying provider: ${provider} | model: ${model}`);
 
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Accept': 'image/png,image/jpeg,image/*',
+        'Authorization': `Bearer ${hfToken}`,
+      };
+
+      const body = buildRequestBody(provider, variedPrompt, seed);
+
+      let response: Response;
       try {
-        response = await tryModel(modelId, variedPrompt, seed, hfToken);
+        response = await fetch(url, { method: 'POST', headers, body });
       } catch (fetchErr) {
-        lastError = `Fetch failed for ${modelId}: ${fetchErr}`;
+        lastError = `Network error for ${provider}: ${fetchErr}`;
         console.error(lastError);
         continue;
       }
 
-      // Model is warming up — wait & retry once
+      // Model warming up — wait 3s and retry once
       if (response.status === 503) {
         const errBody = await response.json().catch(() => ({}));
         const estTime = (errBody as { estimated_time?: number }).estimated_time;
-        lastError = `Model ${modelId} warming up (${Math.ceil(estTime ?? 20)}s)`;
-        console.log(lastError);
+        console.log(`${provider} warming up (~${Math.ceil(estTime ?? 20)}s), retrying...`);
         await new Promise((r) => setTimeout(r, 3000));
         try {
-          response = await tryModel(modelId, variedPrompt, seed, hfToken);
+          response = await fetch(url, { method: 'POST', headers, body });
         } catch {
-          continue;
-        }
-        if (!response.ok) {
-          lastError = `Model ${modelId} still not ready after retry`;
+          lastError = `${provider} still unavailable after retry`;
           continue;
         }
       }
 
+      // Auth error — fail fast, no point trying other providers
       if (response.status === 401 || response.status === 403) {
-        const errText = await response.text();
+        const errText = await response.text().catch(() => '');
         return NextResponse.json(
           {
-            error: `HF_TOKEN tidak valid atau tidak punya akses. Status: ${response.status}. Pastikan token punya permission "Make calls to Inference Providers". Detail: ${errText.slice(0, 200)}`,
+            error: `HF_TOKEN tidak valid atau tidak punya akses ke provider ${provider}. Status: ${response.status}. Pastikan token aktif di huggingface.co/settings/tokens. Detail: ${errText.slice(0, 200)}`,
           },
           { status: 401 }
         );
@@ -173,37 +187,44 @@ export async function POST(req: NextRequest) {
 
       if (!response.ok) {
         const errText = await response.text().catch(() => '');
-        lastError = `Model ${modelId} failed: HTTP ${response.status} — ${errText.slice(0, 150)}`;
+        lastError = `${provider}/${model} → HTTP ${response.status}: ${errText.slice(0, 200)}`;
         console.error(lastError);
         continue;
       }
 
-      // Success — return image
+      // ─── Success ──────────────────────────────────────────────────────────
       const contentType = response.headers.get('content-type') || 'image/png';
       const imageBuffer = await response.arrayBuffer();
 
       if (imageBuffer.byteLength < 1000) {
-        lastError = `Model ${modelId} returned empty/invalid image`;
+        lastError = `${provider} returned empty image (${imageBuffer.byteLength} bytes)`;
+        console.error(lastError);
         continue;
       }
+
+      console.log(`✓ Success via ${provider} | size: ${imageBuffer.byteLength} bytes`);
 
       return new NextResponse(imageBuffer, {
         status: 200,
         headers: {
           'Content-Type': contentType,
           'Cache-Control': 'no-store',
-          'X-Model-Used': modelId,
+          'X-Provider-Used': provider,
+          'X-Model-Used': model,
           'X-Seed-Used': String(seed),
         },
       });
     }
 
+    // All providers failed
     return NextResponse.json(
-      { error: `Semua model gagal. Error terakhir: ${lastError}. Pastikan HF_TOKEN valid dan coba lagi.` },
+      {
+        error: `Semua provider gagal. Error terakhir: ${lastError}. Coba lagi dalam beberapa detik, atau pastikan HF_TOKEN masih valid di huggingface.co/settings/tokens.`,
+      },
       { status: 500 }
     );
   } catch (err: unknown) {
-    console.error('Generate error:', err);
+    console.error('Unexpected error:', err);
     const message = err instanceof Error ? err.message : 'Internal server error';
     return NextResponse.json({ error: message }, { status: 500 });
   }
