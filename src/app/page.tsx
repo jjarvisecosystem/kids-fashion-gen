@@ -455,9 +455,18 @@ export default function Home() {
 
             {error && !imageUrl && (
               <div className="p-6 text-center">
-                <div className="text-4xl mb-3">⚠️</div>
-                <p className="text-sm font-medium text-red-600 mb-2">Gagal generate</p>
-                <p className="text-xs leading-relaxed" style={{ color: '#8a7060' }}>{error}</p>
+                <div className="text-4xl mb-3">{error.includes('rate limit') || error.includes('overload') ? '⏱️' : '⚠️'}</div>
+                <p className="text-sm font-medium mb-2" style={{ color: error.includes('rate limit') || error.includes('overload') ? '#b45309' : '#dc2626' }}>
+                  {error.includes('rate limit') || error.includes('overload') ? 'Rate limit — coba lagi' : 'Gagal generate'}
+                </p>
+                <p className="text-xs leading-relaxed mb-4" style={{ color: '#8a7060' }}>{error}</p>
+                <button
+                  onClick={handleGenerate}
+                  className="px-4 py-2 rounded-lg text-xs font-medium"
+                  style={{ background: '#2d1f14', color: '#f5efe0' }}
+                >
+                  Coba Lagi
+                </button>
               </div>
             )}
 
@@ -502,9 +511,9 @@ export default function Home() {
               <span className="text-xs px-2 py-1 rounded-full font-mono" style={{ background: '#f0ebe4', color: '#8a7060' }}>
                 seed: {seedUsed}
               </span>
-              {modelShort && (
+              {modelUsed && (
                 <span className="text-xs px-2 py-1 rounded-full" style={{ background: '#f0ebe4', color: '#8a7060' }}>
-                  {modelShort}
+                  {modelUsed.includes('gemini') ? '✦ Gemini' : modelUsed.includes('flux') ? 'FLUX' : modelUsed}
                 </span>
               )}
             </div>
@@ -523,7 +532,7 @@ export default function Home() {
       </div>
 
       <div className="text-center py-8 text-xs" style={{ color: '#c4b5a5' }}>
-        Kids Fashion Gen · Guangzhou 2026 Trend · Powered by Pollinations.ai (Free)
+        Kids Fashion Gen · Guangzhou 2026 Trend · Gemini AI + Pollinations.ai
       </div>
     </div>
   );
